@@ -1,0 +1,471 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="UTF-8">
+<title>Apollo Multi-Planet Lander</title>
+
+<style>
+body{
+    margin:0;
+    overflow:hidden;
+    background:black;
+    font-family:Arial;
+}
+
+canvas{display:block;}
+
+#ui{
+    position:absolute;
+    top:10px;
+    left:10px;
+    color:white;
+    background:rgba(0,0,0,0.45);
+    padding:10px;
+    border-radius:10px;
+    font-size:13px;
+    line-height:1.4;
+}
+
+#msg{
+    position:absolute;
+    top:50%;
+    left:50%;
+    transform:translate(-50%,-50%);
+    color:white;
+    font-size:44px;
+    font-weight:bold;
+    text-align:center;
+}
+</style>
+</head>
+
+<body>
+<canvas id="c"></canvas>
+<div id="ui"></div>
+<div id="msg"></div>
+
+<script>
+const c=document.getElementById("c");
+const ctx=c.getContext("2d");
+
+function resize(){
+    c.width=innerWidth;
+    c.height=innerHeight;
+}
+resize();
+addEventListener("resize",resize);
+
+// ================= PLANETS =================
+const planets={
+    moon:{g:0.0065, rough:40, color:"#777"},
+    mercury:{g:0.01, rough:25, color:"#888"},
+    venus:{g:0.012, rough:20, color:"#c9a66b"},
+    earth:{g:0.016, rough:70, color:"#4fa3ff"},
+    mars:{g:0.01, rough:60, color:"#b55339"},
+    jupiter:{g:0.025, rough:140, color:"#d2b48c"},
+    saturn:{g:0.019, rough:110, color:"#e5d3a1"},
+    uranus:{g:0.012, rough:90, color:"#7ad0d0"},
+    neptune:{g:0.016, rough:95, color:"#3b60ff"},
+    sun:{g:0.03, rough:200, color:"#ffcc55"}
+};
+
+let current="moon";
+function P(){return planets[current];}
+
+// ================= CAMERA =================
+let camX=0;
+
+// ================= UI MSG TIMER =================
+let msgTimer=0;
+function msg(t){
+    document.getElementById("msg").innerHTML=t;
+    msgTimer=Date.now();
+}
+
+// ================= LANDER =================
+let lander;
+let dust=[];
+let debris=[];
+
+function reset(){
+    lander={
+        x:120,y:120,
+        vx:0,vy:0,
+        angle:0,
+        angVel:0,
+        fuel:900,
+        alive:true,
+        rcsLeft:true,
+        rcsRight:true
+    };
+    dust=[];
+    debris=[];
+    msg("");
+}
+reset();
+
+// ================= INPUT =================
+let keys={};
+
+addEventListener("keydown",e=>{
+    keys[e.code]=true;
+
+    if(e.code==="KeyR") reset();
+
+    const map={
+        Digit1:"moon",Digit2:"mercury",Digit3:"venus",
+        Digit4:"earth",Digit5:"mars",Digit6:"jupiter",
+        Digit7:"saturn",Digit8:"uranus",Digit9:"neptune",
+        Digit0:"sun"
+    };
+
+    if(map[e.code]){
+        current=map[e.code];
+        terrain=gen(0);
+        reset();
+    }
+});
+
+addEventListener("keyup",e=>keys[e.code]=false);
+
+// ================= TERRAIN =================
+let terrain=[];
+
+function gen(x0){
+    let arr=[];
+    let y=c.height*0.72;
+
+    for(let i=0;i<30;i++){
+        y += Math.sin((x0+i)*0.004)*P().rough
+           + (Math.random()-0.5)*18;
+
+        if(Math.random()<0.06) y+=50;
+
+        y=Math.max(c.height*0.45,Math.min(c.height*0.9,y));
+
+        arr.push({x:x0+i*120,y});
+    }
+    return arr;
+}
+
+terrain=gen(0);
+
+// ================= GROUND =================
+function ground(x){
+    for(let i=0;i<terrain.length-1;i++){
+        let a=terrain[i],b=terrain[i+1];
+        if(x>=a.x&&x<=b.x){
+            let t=(x-a.x)/(b.x-a.x);
+            return a.y+(b.y-a.y)*t;
+        }
+    }
+    return c.height;
+}
+
+// ================= PHYSICS =================
+const thrust=0.028;
+const rcs=0.0009;
+
+// ================= EXPLOSION =================
+function explode(x,y,vx,vy){
+
+    for(let i=0;i<50;i++){
+        debris.push({
+            x,y,
+            vx:(Math.random()-0.5)*7 + vx*0.4,
+            vy:(Math.random()-0.5)*7 + vy*0.4,
+            life:80+Math.random()*40,
+            size:2+Math.random()*3
+        });
+    }
+
+    debris.push({
+        x,y,
+        vx:0,vy:0,
+        life:30,
+        shock:true,
+        radius:6
+    });
+}
+
+// ================= UPDATE =================
+function update(){
+
+    if(!lander.alive){
+        updateDebris();
+        return;
+    }
+
+    // RCS physics
+    if(lander.fuel>0){
+
+        if(keys["ArrowLeft"] && lander.rcsLeft){
+            lander.angVel -= rcs;
+            lander.fuel -= 0.25;
+        }
+
+        if(keys["ArrowRight"] && lander.rcsRight){
+            lander.angVel += rcs;
+            lander.fuel -= 0.25;
+        }
+    }
+
+    lander.angle += lander.angVel;
+    lander.angVel *= 0.98;
+
+    // main thrust
+    if(keys["ArrowUp"] && lander.fuel>0){
+        lander.vx += Math.sin(lander.angle)*thrust;
+        lander.vy -= Math.cos(lander.angle)*thrust;
+        lander.fuel -= 1;
+    }
+
+    lander.vy += P().g;
+
+    lander.x += lander.vx;
+    lander.y += lander.vy;
+
+    camX = lander.x - c.width/2;
+
+    let last=terrain[terrain.length-1];
+    while(last.x<camX+c.width+800){
+        terrain=terrain.concat(gen(last.x));
+        if(terrain.length>600) terrain.splice(0,80);
+        last=terrain[terrain.length-1];
+    }
+
+    let g=ground(lander.x);
+
+    if(lander.y+12>=g){
+
+        let speed=Math.hypot(lander.vx,lander.vy);
+
+        spawnDust(lander.x,g,Math.min(25,speed*10));
+ 
+        lander.y=g-12;
+
+        if(speed<0.65){
+            lander.alive=false;
+            msg("✔ PERFECT APOLLO LANDING");
+        }
+
+        else if(speed<1.2){
+
+    lander.vy *= -0.95;
+    lander.vx *= 0.85;
+
+    spawnDust(lander.x,g,50);
+
+    // 💥 RCS FAILURE ON BOUNCE
+    if(lander.rcsLeft===true && lander.rcsRight===true){
+
+        if(Math.random() < 0.5){
+            lander.rcsLeft = "smoke";
+        } else {
+            lander.rcsRight = "smoke";
+        }
+
+        // optional permanent failure (makes it harder)
+        if(Math.random() < 0.4){
+            lander.rcsLeft = false;
+            lander.rcsRight = lander.rcsRight;
+        }
+    }
+
+    msg("⚠ BOUNCE LANDING");
+}
+
+        else{
+            explode(lander.x,lander.y,lander.vx,lander.vy);
+            lander.alive=false;
+            msg("💥 CRASH");
+        }
+    }
+
+    updateDust();
+}
+
+// ================= DUST =================
+function spawnDust(x,y,intensity){
+    for(let i=0;i<intensity;i++){
+        dust.push({
+            x,y,
+            vx:(Math.random()-0.5)*2,
+            vy:-Math.random()*2,
+            life:60+Math.random()*40
+        });
+    }
+}
+
+function updateDust(){
+    for(let d of dust){
+        d.x+=d.vx;
+        d.y+=d.vy;
+        d.vy+=0.05;
+        d.life--;
+    }
+    dust=dust.filter(d=>d.life>0);
+}
+
+// ================= DEBRIS =================
+function updateDebris(){
+
+    for(let d of debris){
+
+        if(d.shock){
+            ctx.strokeStyle="rgba(255,200,100,"+(d.life/30)+")";
+            ctx.beginPath();
+            ctx.arc(d.x-camX,d.y,d.radius,0,Math.PI*2);
+            ctx.stroke();
+            d.radius+=6;
+            d.life--;
+            continue;
+        }
+
+        d.vy+=0.05;
+        d.x+=d.vx;
+        d.y+=d.vy;
+        d.life--;
+    }
+
+    debris=debris.filter(d=>d.life>0);
+}
+
+// ================= FLAMES =================
+function drawFlames(){
+
+    if(!lander.alive) return;
+
+    // main engine
+    if(keys["ArrowUp"] && lander.fuel>0){
+        ctx.strokeStyle="orange";
+        ctx.beginPath();
+        ctx.moveTo(-4,10);
+        ctx.lineTo(0,30+Math.random()*12);
+        ctx.lineTo(4,10);
+        ctx.stroke();
+    }
+
+    // RCS flames
+    if(keys["ArrowLeft"] && lander.rcsLeft){
+        ctx.strokeStyle="cyan";
+        ctx.beginPath();
+        ctx.moveTo(10,6);
+        ctx.lineTo(16,6+Math.random()*8);
+        ctx.stroke();
+    }
+
+    if(keys["ArrowRight"] && lander.rcsRight){
+        ctx.strokeStyle="cyan";
+        ctx.beginPath();
+        ctx.moveTo(-10,6);
+        ctx.lineTo(-16,6+Math.random()*8);
+        ctx.stroke();
+    }
+
+    // smoke if damaged
+    if(lander.rcsLeft==="smoke" || lander.rcsRight==="smoke"){
+        let side = lander.rcsLeft==="smoke" ? 1 : -1;
+        ctx.fillStyle="rgba(180,180,180,0.3)";
+        ctx.beginPath();
+        ctx.arc(side*12,12+Math.random()*5,6,0,Math.PI*2);
+        ctx.fill();
+    }
+}
+
+// ================= DRAW =================
+function drawTerrain(){
+
+    ctx.beginPath();
+
+    for(let i=0;i<terrain.length;i++){
+        let p=terrain[i];
+        let x=p.x-camX;
+
+        if(i===0) ctx.moveTo(x,p.y);
+        else ctx.lineTo(x,p.y);
+    }
+
+    ctx.lineTo(c.width,c.height);
+    ctx.lineTo(0,c.height);
+    ctx.closePath();
+
+    ctx.fillStyle=P().color;
+    ctx.fill();
+}
+
+function drawDust(){
+    ctx.fillStyle="rgba(200,200,200,0.4)";
+    for(let d of dust){
+        ctx.globalAlpha=d.life/100;
+        ctx.fillRect(d.x-camX,d.y,2,2);
+    }
+    ctx.globalAlpha=1;
+}
+
+function drawDebris(){
+    for(let d of debris){
+        if(d.shock) continue;
+        ctx.globalAlpha=d.life/100;
+        ctx.fillStyle="orange";
+        ctx.fillRect(d.x-camX,d.y,d.size,d.size);
+    }
+    ctx.globalAlpha=1;
+}
+
+function drawLander(){
+
+    if(!lander.alive) return;
+
+    ctx.save();
+    ctx.translate(lander.x-camX,lander.y);
+    ctx.rotate(lander.angle);
+
+    ctx.fillStyle="#ddd";
+    ctx.fillRect(-6,-14,12,18);
+
+    ctx.strokeStyle="#00ffff";
+    ctx.beginPath();
+    ctx.moveTo(0,-14);
+    ctx.lineTo(-12,10);
+    ctx.lineTo(12,10);
+    ctx.closePath();
+    ctx.stroke();
+
+    drawFlames();
+
+    ctx.restore();
+}
+
+// ================= UI =================
+function ui(){
+
+    if(Date.now()-msgTimer>2000){
+        document.getElementById("msg").innerHTML="";
+    }
+
+    document.getElementById("ui").innerHTML=
+    `Planet: ${current.toUpperCase()}<br>
+    Gravity: ${P().g}<br>
+    Fuel: ${lander.fuel.toFixed(0)}<br>
+    Speed: ${Math.hypot(lander.vx,lander.vy).toFixed(2)}`;
+}
+
+// ================= LOOP =================
+function loop(){
+    ctx.clearRect(0,0,c.width,c.height);
+
+    drawTerrain();
+    drawDust();
+    drawDebris();
+    drawLander();
+    ui();
+    update();
+
+    requestAnimationFrame(loop);
+}
+loop();
+</script>
+
+</body>
+</html>
